@@ -319,6 +319,23 @@ export default function VaxChatWidget({ theme = "dark" }) {
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                onClick={() => {
+                  const next = !isMuted;
+                  setIsMuted(next);
+                  if (next) window.speechSynthesis?.cancel?.();
+                }}
+                title={isMuted ? "Unmute voice replies" : "Mute voice replies"}
+                className={`p-1.5 rounded-lg text-xs transition-colors ${
+                  dark
+                    ? "text-slate-400 hover:text-slate-200 hover:bg-white/10"
+                    : "text-stone-500 hover:text-stone-800 hover:bg-black/5"
+                }`}
+              >
+                <span className="sr-only">{isMuted ? "Unmute" : "Mute"}</span>
+                {isMuted ? "🔇" : "🔊"}
+              </button>
+              <button
+                type="button"
                 onClick={handleClearChat}
                 title="Clear conversation"
                 className={`p-1.5 rounded-lg text-xs transition-colors ${

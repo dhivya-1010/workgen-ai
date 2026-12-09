@@ -124,3 +124,64 @@ def test_duplicate_execution_prevention(tmp_path, monkeypatch):
         assert res["state"] == "completed"
         mock_cal.assert_called_once()
         assert res["executed"][1]["status"] == "skipped_duplicate"
+
+
+def test_email_send_requires_confirmation_and_executes_on_approval(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(orchestrator, "_parse_intent_with_llm", lambda m, h: None)
+
+    with patch.object(
+        orchestrator.email_agent,
+        "send_email",
+        return_value={"success": True, "message_id": "msg_1", "error": None},
+    ) as mock_send:
+        res1 = orchestrator.handle_command(
+            "Send email to alice@example.com about tomorrow's sync",
+            session_id="sess-email-1",
+        )
+        assert res1["state"] == "awaiting_confirmation"
+        assert len(res1["pending_actions"]) == 1
+        assert res1["pending_actions"][0]["type"] == "email_send"
+        mock_send.assert_not_called()
+
+        res2 = orchestrator.confirm_session("sess-email-1", approved=True)
+        assert res2["state"] == "completed"
+        mock_send.assert_called_once()
+
+
+def test_email_send_rejection_cancels_without_sending(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(orchestrator, "_parse_intent_with_llm", lambda m, h: None)
+
+    with patch.object(orchestrator.email_agent, "send_email") as mock_send:
+        orchestrator.handle_command(
+            "Send email to bob@example.com",
+            session_id="sess-email-rej",
+        )
+        res = orchestrator.confirm_session("sess-email-rej", approved=False)
+        assert res["state"] == "idle"
+        mock_send.assert_not_called()
+
+
+def test_email_send_duplicate_prevention(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "SESSIONS_FILE", tmp_path / "sessions.json")
+    session = orchestrator.get_or_create_session("sess-email-dup")
+    action = {
+        "type": "email_send",
+        "to": "alice@example.com",
+        "subject": "Sync",
+        "body": "Hello",
+    }
+    session["pending_actions"] = [action, action]
+    session["state"] = "awaiting_confirmation"
+    orchestrator._save_session(session)
+
+    with patch.object(
+        orchestrator.email_agent,
+        "send_email",
+        return_value={"success": True, "message_id": "msg_dup", "error": None},
+    ) as mock_send:
+        res = orchestrator.confirm_session("sess-email-dup", approved=True)
+        assert res["state"] == "completed"
+        mock_send.assert_called_once()
+        assert res["executed"][1]["status"] == "skipped_duplicate"

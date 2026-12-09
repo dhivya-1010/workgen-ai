@@ -151,12 +151,16 @@ def parse_intent(message: str, history: list[dict[str, str]] | None = None) -> d
 
     # Deterministic fallback
     lowered = message.lower()
+    has_send_email = any(k in lowered for k in ("send email", "send an email", "email to ", "mail to "))
     has_email = any(k in lowered for k in ("email", "emails", "inbox", "gmail", "mail"))
     has_cal = any(k in lowered for k in ("schedule", "calendar", "meeting", "meetings", "availability", "book"))
     has_notion = any(k in lowered for k in ("notion", "record", "log", "notes", "task"))
 
     steps: list[str] = []
-    if has_email and has_cal and has_notion:
+    if has_send_email:
+        intent = "email_send"
+        steps = ["email_send"]
+    elif has_email and has_cal and has_notion:
         intent = "multi_agent"
         steps = ["email_scan", "calendar_check", "calendar_create", "notion_save"]
     elif has_email and has_cal:
@@ -195,6 +199,8 @@ def parse_intent(message: str, history: list[dict[str, str]] | None = None) -> d
 # ------------------------------------------------------------------
 
 def _action_key(action: dict[str, Any]) -> str:
+    if action.get("type") == "email_send":
+        return f"email_send:{action.get('to', '').strip().lower()}:{action.get('subject', '').strip().lower()}"
     return f"{action.get('type')}:{action.get('title', '').strip().lower()}:{action.get('start', '')}"
 
 
@@ -229,6 +235,17 @@ def _execute_pending_actions(session: dict[str, Any]) -> dict[str, Any]:
                     executed.append({"action": "calendar_create", "status": "completed", "result": res})
                 else:
                     errors.append(res.get("error", "Calendar creation failed"))
+            elif atype == "email_send":
+                res = email_agent.send_email(
+                    to=action.get("to", ""),
+                    subject=action.get("subject", "Message from AgentX"),
+                    body=action.get("body", ""),
+                )
+                if res.get("success"):
+                    executed_keys.add(key)
+                    executed.append({"action": "email_send", "status": "completed", "result": res})
+                else:
+                    errors.append(res.get("error", "Email send failed"))
             elif atype == "notion_save":
                 start_dt = datetime.fromisoformat(action["start"])
                 res = notion_agent.add_event_to_notion(
@@ -237,6 +254,17 @@ def _execute_pending_actions(session: dict[str, Any]) -> dict[str, Any]:
                 )
                 executed_keys.add(key)
                 executed.append({"action": "notion_save", "status": "completed", "result": res})
+            elif atype == "email_send":
+                res = email_agent.send_email(
+                    to=action.get("to", ""),
+                    subject=action.get("subject", "Message from AgentX"),
+                    body=action.get("body", ""),
+                )
+                if res.get("success"):
+                    executed_keys.add(key)
+                    executed.append({"action": "email_send", "status": "completed", "result": res})
+                else:
+                    errors.append(res.get("error", "Email send failed"))
             else:
                 errors.append(f"Unsupported action type: {atype}")
         except Exception as exc:
@@ -338,12 +366,30 @@ def handle_command(message: str, session_id: str | None = None) -> dict[str, Any
                         "start": em["start"],
                     })
 
+    # Step 1b: Email Send (always requires confirmation)
+    if "email_send" in steps:
+        params = plan.get("params") or {}
+        to_addr = params.get("to") or ""
+        if not to_addr:
+            match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", message)
+            to_addr = match.group(0) if match else ""
+        pending.append({
+            "type": "email_send",
+            "to": to_addr,
+            "subject": params.get("subject") or "Message from AgentX",
+            "body": params.get("body") or message,
+            "title": f"Email to {to_addr or 'recipient'}",
+        })
+
     session["context"] = context
 
     if pending:
         session["pending_actions"] = pending
         session["state"] = "awaiting_confirmation"
-        summary_lines = [f"- {a['type']}: {a['title']} at {a['start']}" for a in pending]
+        summary_lines = [
+            f"- {a['type']}: {a['title']}" + (f" at {a['start']}" if a.get("start") else "")
+            for a in pending
+        ]
         reply = (
             " ".join(notes)
             + f" I have {len(pending)} proposed action(s):\n"

@@ -197,3 +197,28 @@ def mark_email_read(message_id: str) -> bool:
     except Exception as exc:
         logger.error("Failed to mark email %s as read: %s", message_id, exc)
         return False
+
+
+def send_email(to: str, subject: str, body: str) -> dict[str, Any]:
+    """Send an email via Gmail API. Should only be called after explicit user confirmation."""
+    if not to or not to.strip():
+        return {"success": False, "error": "Recipient email address is required."}
+
+    gmail, auth_error = get_gmail_service()
+    if not gmail:
+        return {"success": False, "error": auth_error}
+
+    try:
+        from email.mime.text import MIMEText
+
+        mime_msg = MIMEText(body or "")
+        mime_msg["to"] = to.strip()
+        mime_msg["subject"] = subject or "Message from AgentX"
+        raw = base64.urlsafe_b64encode(mime_msg.as_bytes()).decode("utf-8")
+
+        sent = gmail.users().messages().send(userId="me", body={"raw": raw}).execute()
+        logger.info("Sent email to %s (id=%s)", to, sent.get("id"))
+        return {"success": True, "message_id": sent.get("id"), "error": None}
+    except Exception as exc:
+        logger.error("Failed to send email to %s: %s", to, exc)
+        return {"success": False, "error": f"Failed to send email: {exc}"}
